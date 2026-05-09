@@ -1,56 +1,39 @@
-import { NextRequest } from 'next/server';
+import { NextRequest } from "next/server";
+import { jwtVerify } from "jose";
 
 /**
- * Extract and validate user from Supabase JWT token
- * Returns user info if valid, null if invalid or missing
- * 
- * @param request NextRequest with Authorization header
- * @returns User object with email and id, or null
+ * Extract and validate the local JWT from the Authorization header.
+ * Returns user info if valid, null if invalid or missing.
  */
 export async function getUserFromRequest(request: NextRequest): Promise<{
-  email: string;
-  id: string;
+    email: string;
+    id: string;
 } | null> {
-  try {
-    const authHeader = request.headers.get('Authorization');
-    
-    if (!authHeader?.startsWith('Bearer ')) {
-      return null;
-    }
+    try {
+        const authHeader = request.headers.get("Authorization");
+        if (!authHeader?.startsWith("Bearer ")) return null;
 
-    const token = authHeader.substring(7);
-    
-    if (!token) {
-      return null;
-    }
-    
-    // Validate with Supabase
-    const { createClient } = await import('@supabase/supabase-js');
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY!
-    );
+        const token = authHeader.substring(7);
+        if (!token) return null;
 
-    const { data: { user }, error } = await supabase.auth.getUser(token);
-    
-    if (error || !user) {
-      console.warn('[Auth] Invalid or expired token:', error?.message);
-      return null;
-    }
+        const secret = process.env.JWT_SECRET;
+        if (!secret) {
+            console.warn("[Auth] JWT_SECRET is not configured");
+            return null;
+        }
 
-    if (!user.email) {
-      console.warn('[Auth] User has no email');
-      return null;
-    }
+        const { payload } = await jwtVerify(
+            token,
+            new TextEncoder().encode(secret),
+        );
 
-    console.log(`[Auth] User authenticated: ${user.email}`);
-    return {
-      email: user.email,
-      id: user.id
-    };
-  } catch (error) {
-    console.error('[Auth] Error validating token:', error);
-    return null;
-  }
+        const id = payload.sub as string | undefined;
+        const email = payload.email as string | undefined;
+
+        if (!id || !email) return null;
+        return { id, email };
+    } catch (error) {
+        console.warn("[Auth] Invalid or expired token:", error);
+        return null;
+    }
 }
-

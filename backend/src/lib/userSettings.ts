@@ -1,4 +1,4 @@
-import { createServerSupabase } from "./supabase";
+import { createDb as createServerSupabase } from "./db";
 import {
     resolveModel,
     DEFAULT_TITLE_MODEL,

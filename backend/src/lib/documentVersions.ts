@@ -1,6 +1,6 @@
-import type { createServerSupabase } from "./supabase";
+import type { createDb } from "./db";
 
-type Supa = ReturnType<typeof createServerSupabase>;
+type Supa = ReturnType<typeof createDb>;
 
 interface DocRow {
     id: string;

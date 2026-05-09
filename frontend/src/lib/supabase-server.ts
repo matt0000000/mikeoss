@@ -1,19 +1,9 @@
-import { createClient } from "@supabase/supabase-js";
-
 /**
- * Server-side Supabase client using the service role key.
- * Bypasses RLS — only use in API routes after verifying the user.
+ * Server-side auth helpers — replaces the Supabase server client.
+ * JWT verification is done locally using jose.
  */
-export function createServerSupabase() {
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-    const key = process.env.SUPABASE_SECRET_KEY || "";
-    return createClient(url, key, { auth: { persistSession: false } });
-}
+import { jwtVerify } from "jose";
 
-/**
- * Extract and verify the Supabase JWT from the Authorization header.
- * Returns the user's UUID string, or throws a Response with 401.
- */
 export async function getUserIdFromRequest(req: Request): Promise<string> {
     const auth = req.headers.get("authorization") ?? "";
     if (!auth.startsWith("Bearer ")) {
@@ -21,18 +11,17 @@ export async function getUserIdFromRequest(req: Request): Promise<string> {
     }
     const token = auth.slice(7).trim();
 
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-    const serviceKey = process.env.SUPABASE_SECRET_KEY || "";
-
-    if (!supabaseUrl || !serviceKey) {
-        // Dev fallback — accept raw token as user ID
-        return token;
+    const secret = process.env.JWT_SECRET;
+    if (!secret) {
+        throw new Response("Server auth is not configured", { status: 500 });
     }
 
-    const admin = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
-    const { data } = await admin.auth.getUser(token);
-    if (!data.user) {
+    try {
+        const { payload } = await jwtVerify(token, new TextEncoder().encode(secret));
+        const id = payload.sub as string | undefined;
+        if (!id) throw new Error("No sub in token");
+        return id;
+    } catch {
         throw new Response("Invalid or expired token", { status: 401 });
     }
-    return data.user.id;
 }

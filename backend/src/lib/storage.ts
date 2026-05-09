@@ -1,40 +1,25 @@
 /**
- * Cloudflare R2 storage utilities for Mike document management.
- * R2 is S3-compatible — uses @aws-sdk/client-s3.
+ * Local filesystem storage — replaces Cloudflare R2.
  *
- * Required env vars:
- *   R2_ENDPOINT_URL     — https://<account-id>.r2.cloudflarestorage.com
- *   R2_ACCESS_KEY_ID    — R2 API token (Access Key ID)
- *   R2_SECRET_ACCESS_KEY — R2 API token (Secret Access Key)
- *   R2_BUCKET_NAME      — bucket name (default: "mike")
+ * Files are stored under STORAGE_PATH (default: ./data/storage/).
+ * The key structure mirrors the original R2 key layout so no other code
+ * needs to change.
  */
 
-import {
-  S3Client,
-  PutObjectCommand,
-  GetObjectCommand,
-  DeleteObjectCommand,
-} from "@aws-sdk/client-s3";
-import { getSignedUrl as awsGetSignedUrl } from "@aws-sdk/s3-request-presigner";
+import fs from "fs";
+import path from "path";
+import crypto from "crypto";
 
-function getClient(): S3Client {
-  return new S3Client({
-    region: "auto",
-    endpoint: process.env.R2_ENDPOINT_URL!,
-    credentials: {
-      accessKeyId: process.env.R2_ACCESS_KEY_ID!,
-      secretAccessKey: process.env.R2_SECRET_ACCESS_KEY!,
-    },
-  });
+const STORAGE_ROOT = process.env.STORAGE_PATH ?? path.join(process.cwd(), "data", "storage");
+fs.mkdirSync(STORAGE_ROOT, { recursive: true });
+
+export const storageEnabled = true;
+
+function fullPath(key: string): string {
+  // Sanitise the key to prevent path traversal
+  const safe = key.replace(/\.\./g, "_").replace(/^\/+/, "");
+  return path.join(STORAGE_ROOT, safe);
 }
-
-const BUCKET = process.env.R2_BUCKET_NAME ?? "mike";
-
-export const storageEnabled = Boolean(
-  process.env.R2_ENDPOINT_URL &&
-  process.env.R2_ACCESS_KEY_ID &&
-  process.env.R2_SECRET_ACCESS_KEY,
-);
 
 // ---------------------------------------------------------------------------
 // Upload
@@ -43,17 +28,11 @@ export const storageEnabled = Boolean(
 export async function uploadFile(
   key: string,
   content: ArrayBuffer,
-  contentType: string,
+  _contentType: string,
 ): Promise<void> {
-  const client = getClient();
-  await client.send(
-    new PutObjectCommand({
-      Bucket: BUCKET,
-      Key: key,
-      Body: Buffer.from(content),
-      ContentType: contentType,
-    }),
-  );
+  const dest = fullPath(key);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(dest, Buffer.from(content));
 }
 
 // ---------------------------------------------------------------------------
@@ -61,15 +40,10 @@ export async function uploadFile(
 // ---------------------------------------------------------------------------
 
 export async function downloadFile(key: string): Promise<ArrayBuffer | null> {
-  if (!storageEnabled) return null;
+  const src = fullPath(key);
   try {
-    const client = getClient();
-    const response = await client.send(
-      new GetObjectCommand({ Bucket: BUCKET, Key: key }),
-    );
-    if (!response.Body) return null;
-    const bytes = await response.Body.transformToByteArray();
-    return bytes.buffer as ArrayBuffer;
+    const buf = fs.readFileSync(src);
+    return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
   } catch {
     return null;
   }
@@ -80,40 +54,63 @@ export async function downloadFile(key: string): Promise<ArrayBuffer | null> {
 // ---------------------------------------------------------------------------
 
 export async function deleteFile(key: string): Promise<void> {
-  if (!storageEnabled) return;
-  const client = getClient();
-  await client.send(new DeleteObjectCommand({ Bucket: BUCKET, Key: key }));
+  const src = fullPath(key);
+  try {
+    fs.unlinkSync(src);
+  } catch {
+    // Ignore if file doesn't exist
+  }
 }
 
 // ---------------------------------------------------------------------------
-// Signed URL (pre-signed for temporary direct access)
+// "Signed" URL — for local storage we issue a short-lived download token
+// served by the backend itself via GET /download/:token
 // ---------------------------------------------------------------------------
+
+// In-memory token store (survives only the current process).
+// For persistent tokens across restarts use the download_tokens DB table.
+const _tokens = new Map<string, { key: string; expires: number; filename?: string }>();
 
 export async function getSignedUrl(
   key: string,
   expiresIn = 3600,
   downloadFilename?: string,
 ): Promise<string | null> {
-  if (!storageEnabled) return null;
+  const token = crypto.randomBytes(32).toString("hex");
+  _tokens.set(token, {
+    key,
+    expires: Date.now() + expiresIn * 1000,
+    filename: downloadFilename,
+  });
+
+  const baseUrl = process.env.BACKEND_URL ?? `http://localhost:${process.env.PORT ?? 3001}`;
+  return `${baseUrl}/download/${token}`;
+}
+
+export function resolveDownloadToken(
+  token: string,
+): { key: string; filename?: string } | null {
+  const entry = _tokens.get(token);
+  if (!entry) return null;
+  if (Date.now() > entry.expires) {
+    _tokens.delete(token);
+    return null;
+  }
+  return { key: entry.key, filename: entry.filename };
+}
+
+export function readFileForDownload(key: string): Buffer | null {
+  const src = fullPath(key);
   try {
-    const client = getClient();
-    // Override the response Content-Disposition so the browser uses this
-    // filename on download, instead of the last path segment of the R2 key
-    // (which includes the document UUID). The `download` attribute on <a>
-    // is ignored for cross-origin URLs, so we have to set it server-side.
-    const responseContentDisposition = downloadFilename
-      ? buildContentDisposition("attachment", downloadFilename)
-      : undefined;
-    const command = new GetObjectCommand({
-      Bucket: BUCKET,
-      Key: key,
-      ResponseContentDisposition: responseContentDisposition,
-    });
-    return await awsGetSignedUrl(client, command, { expiresIn });
+    return fs.readFileSync(src);
   } catch {
     return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Utility helpers (unchanged)
+// ---------------------------------------------------------------------------
 
 export function normalizeDownloadFilename(name: string): string {
   const trimmed = name.trim();
@@ -143,7 +140,7 @@ export function buildContentDisposition(
 }
 
 // ---------------------------------------------------------------------------
-// Storage key helpers
+// Storage key helpers (unchanged)
 // ---------------------------------------------------------------------------
 
 export function storageKey(

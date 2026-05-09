@@ -1,15 +1,7 @@
 import { Router } from "express";
-import { createClient } from "@supabase/supabase-js";
 import { requireAuth } from "../middleware/auth";
 import { createServerSupabase } from "../lib/supabase";
-
-function getAdminClient() {
-  return createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL ?? "",
-    process.env.SUPABASE_SECRET_KEY ?? "",
-    { auth: { autoRefreshToken: false, persistSession: false } },
-  );
-}
+import { getDb } from "../lib/db";
 
 export const workflowsRouter = Router();
 
@@ -112,17 +104,20 @@ workflowsRouter.get("/", requireAuth, async (req, res) => {
         ? await db.from("user_profiles").select("user_id, display_name").in("user_id", sharerIds)
         : { data: [] };
 
-      // Fetch sharer emails via admin client
-      const admin = getAdminClient();
-      const { data: authData } = await admin.auth.admin.listUsers({ perPage: 1000 });
-      const authUsers = authData?.users ?? [];
+      // Fetch sharer emails from local users table
+      const sqliteDb = getDb();
+      const authUsers: { id: string; email: string }[] = sharerIds.length > 0
+        ? (sqliteDb.prepare(
+            `SELECT id, email FROM users WHERE id IN (${sharerIds.map(() => "?").join(",")})`,
+          ).all(...sharerIds) as { id: string; email: string }[])
+        : [];
 
       sharedWorkflows = wfs.map((wf) => {
         const share = shares.find((s) => s.workflow_id === wf.id);
         const sharerId = share?.shared_by_user_id;
         const profile = profiles?.find((p) => p.user_id === sharerId);
         const authUser = authUsers.find((u) => u.id === sharerId);
-        const shared_by_name = profile?.display_name || authUser?.email || null;
+        const shared_by_name = (profile?.display_name as string | null) || authUser?.email || null;
         return withWorkflowAccess(wf, {
           allowEdit: !!share?.allow_edit,
           isOwner: false,
